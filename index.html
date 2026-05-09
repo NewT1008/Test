@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Neon Lunar Lander '84</title>
+  <style>
+    :root {
+      --bg: #050714;
+      --grid: rgba(96, 127, 255, 0.12);
+      --hud: #7af4ff;
+      --accent: #ff6be9;
+      --warn: #ffb347;
+      --danger: #ff4d6d;
+      --safe: #89ff8f;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+      color: var(--hud);
+      background: radial-gradient(circle at 50% -30%, #132759 0%, var(--bg) 55%, #02030a 100%);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+    }
+
+    .cabinet {
+      width: min(960px, 100%);
+      border: 3px solid #5fd1ff;
+      border-radius: 14px;
+      box-shadow: 0 0 22px rgba(95, 209, 255, 0.45), inset 0 0 24px rgba(255, 107, 233, 0.18);
+      background: linear-gradient(180deg, rgba(8, 16, 38, 0.85), rgba(6, 9, 22, 0.92));
+      overflow: hidden;
+    }
+
+    .topbar {
+      padding: 0.65rem 1rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      font-weight: 700;
+      border-bottom: 2px solid rgba(122, 244, 255, 0.35);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .title {
+      color: var(--accent);
+      text-shadow: 0 0 8px rgba(255, 107, 233, 0.8);
+    }
+
+    canvas {
+      width: 100%;
+      height: auto;
+      display: block;
+      background:
+        linear-gradient(var(--grid) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid) 1px, transparent 1px),
+        radial-gradient(circle at 50% 20%, rgba(31, 57, 130, 0.35), rgba(3, 4, 12, 0.85));
+      background-size: 40px 40px, 40px 40px, cover;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+
+    .help {
+      padding: 0.75rem 1rem 1rem;
+      border-top: 2px solid rgba(122, 244, 255, 0.18);
+      color: #b0e8ff;
+      font-size: 0.93rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem 1rem;
+    }
+
+    .help strong { color: var(--warn); }
+  </style>
+</head>
+<body>
+  <div class="cabinet">
+    <div class="topbar">
+      <div class="title">Neon Lunar Lander '84</div>
+      <div id="status">Press R to launch</div>
+    </div>
+    <canvas id="game" width="960" height="540" aria-label="Lunar Lander game area"></canvas>
+    <div class="help">
+      <span><strong>Controls:</strong> ←/→ rotate, ↑ thrust, R restart</span>
+      <span><strong>Landing:</strong> low speed + upright over the neon pad</span>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+    const statusEl = document.getElementById("status");
+
+    const keys = new Set();
+    let stars = [];
+    let terrain = [];
+    let landingPad = null;
+
+    const GRAVITY = 0.032;
+    const THRUST = 0.07;
+    const ROT_SPEED = 0.045;
+    const SAFE_SPEED = 1.35;
+    const SAFE_ANGLE = 0.28;
+
+    let game;
+
+    function resetGame() {
+      const baseY = canvas.height * 0.79;
+      terrain = buildTerrain(baseY);
+      landingPad = terrain.find((seg) => seg.pad);
+      stars = Array.from({ length: 120 }, () => ({
+        x: Math.random() * canvas.width,
+        y: Math.random() * canvas.height * 0.72,
+        r: Math.random() * 1.6 + 0.4,
+        a: Math.random() * 0.6 + 0.2,
+      }));
+
+      game = {
+        x: canvas.width * 0.12,
+        y: canvas.height * 0.2,
+        vx: 0,
+        vy: 0,
+        angle: 0,
+        fuel: 100,
+        running: true,
+        won: false,
+        crashed: false,
+      };
+      statusEl.textContent = "Descent in progress";
+    }
+
+    function buildTerrain(baseY) {
+      const pts = [];
+      const steps = 16;
+      const stepW = canvas.width / steps;
+      for (let i = 0; i <= steps; i++) {
+        const jitter = (Math.random() - 0.5) * 92;
+        pts.push({ x: i * stepW, y: baseY + jitter });
+      }
+
+      const padIndex = 9;
+      const padWidth = stepW * 2;
+      const padY = baseY - 16;
+      pts[padIndex].y = padY;
+      pts[padIndex + 1].y = padY;
+
+      const segments = [];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const p1 = pts[i];
+        const p2 = pts[i + 1];
+        const pad = i === padIndex;
+        if (pad) {
+          p2.x = p1.x + padWidth;
+        }
+        segments.push({ p1, p2, pad });
+      }
+      return segments;
+    }
+
+    function drawBackground() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      for (const s of stars) {
+        ctx.fillStyle = `rgba(255,255,255,${s.a + Math.sin((Date.now() * 0.002) + s.x) * 0.12})`;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.strokeStyle = "rgba(110, 130, 255, 0.3)";
+      for (let i = 0; i < 6; i++) {
+        ctx.beginPath();
+        ctx.arc(canvas.width * 0.15, canvas.height * 0.2, 30 + i * 20, 0.35, 1.45);
+        ctx.stroke();
+      }
+    }
+
+    function drawTerrain() {
+      ctx.lineWidth = 3;
+      for (const seg of terrain) {
+        ctx.strokeStyle = seg.pad ? "#89ff8f" : "#78a5ff";
+        ctx.shadowColor = seg.pad ? "#89ff8f" : "#78a5ff";
+        ctx.shadowBlur = seg.pad ? 16 : 8;
+        ctx.beginPath();
+        ctx.moveTo(seg.p1.x, seg.p1.y);
+        ctx.lineTo(seg.p2.x, seg.p2.y);
+        ctx.stroke();
+      }
+      ctx.shadowBlur = 0;
+    }
+
+    function drawLander() {
+      ctx.save();
+      ctx.translate(game.x, game.y);
+      ctx.rotate(game.angle);
+
+      ctx.strokeStyle = "#f8f1ff";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -13);
+      ctx.lineTo(10, 9);
+      ctx.lineTo(-10, 9);
+      ctx.closePath();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-9, 10);
+      ctx.lineTo(-14, 16);
+      ctx.moveTo(9, 10);
+      ctx.lineTo(14, 16);
+      ctx.moveTo(-14, 16);
+      ctx.lineTo(14, 16);
+      ctx.stroke();
+
+      if (keys.has("ArrowUp") && game.fuel > 0 && game.running) {
+        const flame = 8 + Math.random() * 10;
+        ctx.strokeStyle = "#ffb347";
+        ctx.beginPath();
+        ctx.moveTo(-5, 10);
+        ctx.lineTo(0, 10 + flame);
+        ctx.lineTo(5, 10);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    function hudLine(label, value, x, y, warn = false) {
+      ctx.fillStyle = warn ? "#ffb347" : "#7af4ff";
+      ctx.fillText(`${label}: ${value}`, x, y);
+    }
+
+    function drawHud() {
+      ctx.font = "16px 'Trebuchet MS', sans-serif";
+      const speed = Math.hypot(game.vx, game.vy);
+      hudLine("Fuel", `${game.fuel.toFixed(1)}%`, 20, 30, game.fuel < 25);
+      hudLine("H-Speed", game.vx.toFixed(2), 20, 54, Math.abs(game.vx) > SAFE_SPEED);
+      hudLine("V-Speed", game.vy.toFixed(2), 20, 78, Math.abs(game.vy) > SAFE_SPEED);
+      hudLine("Tilt", `${(game.angle * 57.3).toFixed(1)}°`, 20, 102, Math.abs(game.angle) > SAFE_ANGLE);
+      hudLine("Net Speed", speed.toFixed(2), 20, 126, speed > SAFE_SPEED);
+    }
+
+    function terrainHeightAt(x) {
+      const seg = terrain.find((s) => x >= Math.min(s.p1.x, s.p2.x) && x <= Math.max(s.p1.x, s.p2.x));
+      if (!seg) return canvas.height;
+      const t = (x - seg.p1.x) / (seg.p2.x - seg.p1.x || 1);
+      return seg.p1.y + (seg.p2.y - seg.p1.y) * t;
+    }
+
+    function checkLanding() {
+      const groundY = terrainHeightAt(game.x);
+      if (game.y + 16 < groundY) return;
+
+      game.running = false;
+      const onPad = game.x >= landingPad.p1.x && game.x <= landingPad.p2.x;
+      const safe = Math.abs(game.vx) < SAFE_SPEED && Math.abs(game.vy) < SAFE_SPEED && Math.abs(game.angle) < SAFE_ANGLE;
+
+      if (onPad && safe) {
+        game.won = true;
+        statusEl.textContent = "Perfect landing! Press R to play again";
+      } else {
+        game.crashed = true;
+        statusEl.textContent = "Crash! Press R to retry";
+      }
+    }
+
+    function update() {
+      if (game.running) {
+        if (keys.has("ArrowLeft")) game.angle -= ROT_SPEED;
+        if (keys.has("ArrowRight")) game.angle += ROT_SPEED;
+
+        if (keys.has("ArrowUp") && game.fuel > 0) {
+          game.vx += Math.sin(game.angle) * THRUST;
+          game.vy -= Math.cos(game.angle) * THRUST;
+          game.fuel = Math.max(0, game.fuel - 0.16);
+        }
+
+        game.vy += GRAVITY;
+        game.x += game.vx;
+        game.y += game.vy;
+
+        if (game.x < 0) game.x = canvas.width;
+        if (game.x > canvas.width) game.x = 0;
+
+        checkLanding();
+      }
+    }
+
+    function drawEndText() {
+      if (!game.won && !game.crashed) return;
+      ctx.fillStyle = game.won ? "#89ff8f" : "#ff4d6d";
+      ctx.font = "bold 42px 'Trebuchet MS', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(game.won ? "MISSION COMPLETE" : "MISSION FAILED", canvas.width / 2, canvas.height / 2 - 10);
+      ctx.font = "20px 'Trebuchet MS', sans-serif";
+      ctx.fillStyle = "#cceaff";
+      ctx.fillText("Press R to restart", canvas.width / 2, canvas.height / 2 + 30);
+      ctx.textAlign = "left";
+    }
+
+    function frame() {
+      drawBackground();
+      drawTerrain();
+      update();
+      drawLander();
+      drawHud();
+      drawEndText();
+      requestAnimationFrame(frame);
+    }
+
+    window.addEventListener("keydown", (e) => {
+      keys.add(e.key);
+      if (e.key === "r" || e.key === "R") resetGame();
+      if (["ArrowUp", "ArrowLeft", "ArrowRight"].includes(e.key)) e.preventDefault();
+    });
+
+    window.addEventListener("keyup", (e) => keys.delete(e.key));
+
+    resetGame();
+    frame();
+  </script>
+</body>
+</html>
